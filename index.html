@@ -120,7 +120,7 @@ function extract(bad,ref){
   }
   if(!frames) throw new Error('Tiada bingkai H.264 dijumpai. Video mungkin HEVC atau datanya rosak.');
   say('Bingkai diselamatkan: '+frames);
-  return new Blob(parts);
+  return new Blob(parts,{type:'application/octet-stream'});
 }
 $('go').onclick=async()=>{
   $('log').textContent=''; $('out').textContent='';
