@@ -18,6 +18,7 @@ video{width:100%;margin-top:10px}
 </head>
 <body>
 <h1>Baiki header video MP4/MOV</h1>
+<p><small>Versi 3: hasil terus MP4</small></p>
 <p>Fail diproses dalam pelayar anda sahaja, tidak dimuat naik. Simpan salinan asal.</p>
 <label>Video rosak<input type="file" id="bad" accept=".mp4,.mov,.m4v"></label>
 <label>Video rujukan (pilihan): video elok dari kamera dan tetapan yang sama<input type="file" id="ref" accept=".mp4,.mov,.m4v"></label>
@@ -93,15 +94,43 @@ function give(blob,name,preview){
   const url=URL.createObjectURL(blob);
   $('out').insertAdjacentHTML('beforeend',`<p><a class="dl" download="${name}" href="${url}">Muat turun ${name}</a></p>`+(preview?`<video controls src="${url}"></video>`:''));
 }
+// Bungkus bingkai menjadi MP4; format, masa dan putaran diambil daripada video rujukan
+function mux(ref,frames){
+  const join=a=>{const o=new Uint8Array(a.reduce((n,x)=>n+x.length,0));let p=0;for(const x of a){o.set(x,p);p+=x.length}return o};
+  const box=(t,...a)=>{const d=join(a);return join([be(d.length+8),cc(t),d])};
+  const nums=(...n)=>new Uint8Array(n.flatMap(be));
+  const zero=n=>new Uint8Array(n);
+  const last=(s,end)=>{for(let i=end;i>=0;i--)if(is(ref,i,s))return i;return -1};
+  const a=find(ref,'avcC'), sd=last('stsd',a), md=last('mdhd',sd), tk=last('tkhd',sd), tt=find(ref,'stts',sd);
+  if(sd<0||md<0||tk<0||tt<0) throw new Error('Struktur video rujukan tidak dapat dibaca.');
+  const stsd=ref.slice(sd-4,sd-4+u32(ref,sd-4));
+  const scale=u32(ref,md+(ref[md+4]?24:16)), delta=u32(ref,tt+16), n=frames.length, dur=n*delta;
+  const mat=tk+(ref[tk+4]?56:44), matrix=ref.slice(mat,mat+36), wh=ref.slice(mat+36,mat+44);
+  const ftyp=box('ftyp',cc('isom'),nums(512),cc('isomavc1'));
+  const sizes=frames.map(f=>f.parts.reduce((t,x)=>t+x.length,0));
+  const total=sizes.reduce((t,x)=>t+x,0);
+  const keys=frames.flatMap((f,i)=>f.key?[i+1]:[]);
+  const stbl=box('stbl',stsd,
+    box('stts',nums(0,1,n,delta)),
+    ...(keys.length?[box('stss',nums(0,keys.length,...[]),join(keys.map(k=>nums(k))))]:[]),
+    box('stsc',nums(0,1,1,n,1)),
+    box('stsz',nums(0,0,n),join(sizes.map(x=>nums(x)))),
+    box('stco',nums(0,1,ftyp.length+8)));
+  const moov=box('moov',
+    box('mvhd',nums(0,0,0,scale,dur,65536),new Uint8Array([1,0]),zero(10),matrix,zero(24),nums(2)),
+    box('trak',
+      box('tkhd',nums(3,0,0,1,0,dur),zero(16),matrix,wh),
+      box('mdia',
+        box('mdhd',nums(0,0,0,scale,dur,0x55c40000)),
+        box('hdlr',nums(0,0),cc('vide'),zero(13)),
+        box('minf',box('vmhd',nums(1,0,0)),box('dinf',box('dref',nums(0,1),box('url ',nums(1)))),stbl))));
+  return new Blob([ftyp,be(total+8),new Uint8Array(cc('mdat')),...frames.flatMap(f=>f.parts),moov].map(x=>Array.isArray(x)?new Uint8Array(x):x),{type:'video/mp4'});
+}
 // Tanpa moov: kutip bingkai H.264 dari data, guna SPS/PPS video rujukan
 function extract(bad,ref){
   const a=find(ref,'avcC');
   if(a<0) throw new Error('Video rujukan bukan H.264. Cuba untrunc.');
-  let p=a+4; const lenSize=(ref[p+4]&3)+1, parts=[], start=new Uint8Array([0,0,0,1]);
-  if(lenSize!==4) throw new Error('Format rujukan ini tidak disokong. Cuba untrunc.');
-  const take=()=>{const n=ref[p]*256+ref[p+1];parts.push(start,ref.slice(p+2,p+2+n));p+=2+n};
-  let count=ref[p+5]&31; p+=6; while(count--) take();
-  count=ref[p++]; while(count--) take();
+  if((ref[a+8]&3)!==3) throw new Error('Format rujukan ini tidak disokong. Cuba untrunc.');
   const nal=q=>{
     if(q+6>bad.length) return 0;
     const n=u32(bad,q), h=bad[q+4], t=h&31;
@@ -109,18 +138,20 @@ function extract(bad,ref){
     if((t===5&&!(h&96))||((t===6||t===9)&&h&96)) return 0;
     return n;
   };
-  let frames=0;
+  const frames=[]; let cur=null;
   for(let q=0;q<bad.length-6;){
     const n=nal(q), t=bad[q+4]&31;
     if(n&&(nal(q+4+n)||((t===1||t===5)&&n>200&&bad[q+5]&128))){
-      parts.push(start,bad.subarray(q+4,q+4+n));
-      if(t===1||t===5) frames++;
+      if(t===1||t===5){
+        if(bad[q+5]&128){ cur={key:t===5,parts:[]}; frames.push(cur); }
+        if(cur) cur.parts.push(bad.subarray(q,q+4+n));
+      }
       q+=4+n;
     }else q++;
   }
-  if(!frames) throw new Error('Tiada bingkai H.264 dijumpai. Video mungkin HEVC atau datanya rosak.');
-  say('Bingkai diselamatkan: '+frames);
-  return new Blob(parts,{type:'application/octet-stream'});
+  if(!frames.length) throw new Error('Tiada bingkai H.264 dijumpai. Video mungkin HEVC atau datanya rosak.');
+  say('Bingkai diselamatkan: '+frames.length);
+  return mux(ref,frames);
 }
 $('go').onclick=async()=>{
   $('log').textContent=''; $('out').textContent='';
@@ -139,8 +170,8 @@ $('go').onclick=async()=>{
     const r=$('ref').files[0];
     if(!r) return say('Tambah video rujukan, kemudian tekan Baiki video sekali lagi.');
     say('Mencuba: selamatkan bingkai dengan video rujukan');
-    give(extract(orig,new Uint8Array(await r.arrayBuffer())),'video.h264');
-    say('Tukar ke MP4 (tanpa audio, ubah 30 ikut fps asal):\nffmpeg -framerate 30 -i video.h264 -c copy dibaiki.mp4');
+    give(extract(orig,new Uint8Array(await r.arrayBuffer())),'dibaiki.mp4',true);
+    say('Siap. Versi ini tiada audio.');
   }catch(e){ say('Gagal: '+e.message); }
   finally{ $('go').disabled=false; }
 };
