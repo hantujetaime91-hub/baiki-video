@@ -18,7 +18,7 @@ video{width:100%;margin-top:10px}
 </head>
 <body>
 <h1>Baiki header video MP4/MOV</h1>
-<p><small>Versi 3: hasil terus MP4</small></p>
+<p><small>Versi 4: hasil terus MP4</small></p>
 <p>Fail diproses dalam pelayar anda sahaja, tidak dimuat naik. Simpan salinan asal.</p>
 <label>Video rosak<input type="file" id="bad" accept=".mp4,.mov,.m4v"></label>
 <label>Video rujukan (pilihan): video elok dari kamera dan tetapan yang sama<input type="file" id="ref" accept=".mp4,.mov,.m4v"></label>
@@ -131,21 +131,19 @@ function extract(bad,ref){
   const a=find(ref,'avcC');
   if(a<0) throw new Error('Video rujukan bukan H.264. Cuba untrunc.');
   if((ref[a+8]&3)!==3) throw new Error('Format rujukan ini tidak disokong. Cuba untrunc.');
+  // Hanya terima permulaan slice yang khusus, supaya data audio tidak disangka bingkai
   const nal=q=>{
-    if(q+6>bad.length) return 0;
-    const n=u32(bad,q), h=bad[q+4], t=h&31;
-    if(n<2||n>8e6||q+4+n>bad.length||h&128||![1,5,6,9].includes(t)) return 0;
-    if((t===5&&!(h&96))||((t===6||t===9)&&h&96)) return 0;
-    return n;
+    const n=u32(bad,q), h=bad[q+4], x=bad[q+5];
+    if(n<8||n>2e6||q+4+n>bad.length) return 0;
+    if(h===0x65&&(x===0x88||x===0xb8)) return n;
+    if((h===0x41||h===0x61)&&(x===0x9a||x===0x9e)) return n;
+    return 0;
   };
-  const frames=[]; let cur=null;
+  const frames=[];
   for(let q=0;q<bad.length-6;){
-    const n=nal(q), t=bad[q+4]&31;
-    if(n&&(nal(q+4+n)||((t===1||t===5)&&n>200&&bad[q+5]&128))){
-      if(t===1||t===5){
-        if(bad[q+5]&128){ cur={key:t===5,parts:[]}; frames.push(cur); }
-        if(cur) cur.parts.push(bad.subarray(q,q+4+n));
-      }
+    const n=nal(q);
+    if(n){
+      frames.push({key:bad[q+4]===0x65,parts:[bad.subarray(q,q+4+n)]});
       q+=4+n;
     }else q++;
   }
