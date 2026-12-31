@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="ms">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Baiki header video MP4/MOV</title>
+<style>
+:root{--bg:#eef2f3;--fg:#14262e;--card:#fff;--ac:#0b6e75;--on:#fff;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1d23;--fg:#e4eff1;--card:#182b33;--ac:#62cbd1;--on:#06222a;color-scheme:dark}}
+body{margin:0 auto;max-width:640px;padding:20px;background:var(--bg);color:var(--fg);font:16px/1.55 "Trebuchet MS",sans-serif}
+h1{font-size:1.7rem;line-height:1.2}
+label{display:block;background:var(--card);padding:14px;margin:12px 0;border:2px dashed var(--ac);border-radius:6px}
+input{display:block;margin-top:8px;max-width:100%}
+button,a.dl{display:inline-block;background:var(--ac);color:var(--on);border:0;padding:12px 18px;border-radius:6px;font:inherit;text-decoration:none;margin:6px 0}
+video{width:100%;margin-top:10px}
+#log{font-family:ui-monospace,monospace;font-size:.85rem;white-space:pre-wrap;overflow-wrap:anywhere}
+</style>
+</head>
+<body>
+<h1>Baiki header video MP4/MOV</h1>
+<p>Fail diproses dalam pelayar anda sahaja, tidak dimuat naik. Simpan salinan asal.</p>
+<label>Video rosak<input type="file" id="bad" accept=".mp4,.mov,.m4v"></label>
+<label>Video rujukan (pilihan): video elok dari kamera dan tetapan yang sama<input type="file" id="ref" accept=".mp4,.mov,.m4v"></label>
+<button id="go">Baiki video</button>
+<div id="log" aria-live="polite"></div>
+<div id="out"></div>
+<script>
+const $=id=>document.getElementById(id);
+const say=t=>$('log').textContent+=t+'\n';
+const cc=s=>[...s].map(c=>c.charCodeAt(0));
+const is=(b,p,s)=>cc(s).every((c,i)=>b[p+i]===c);
+const u32=(b,p)=>b[p]*16777216+(b[p+1]<<16)+(b[p+2]<<8)+b[p+3];
+const be=n=>[n>>>24&255,n>>>16&255,n>>>8&255,n&255];
+
+function find(b,s,from=0){
+  const c=cc(s)[0];
+  for(let i=b.indexOf(c,from);i>=0;i=b.indexOf(c,i+1)) if(is(b,i,s)) return i;
+  return -1;
+}
+function findMoov(b){
+  for(let i=b.length-8;i>=4;i--){
+    if(is(b,i,'moov')&&is(b,i+8,'mvhd')){
+      const n=u32(b,i-4);
+      if(n>100&&i-4+n<=b.length) return i-4;
+    }
+  }
+  return -1;
+}
+// Tulis ftyp + ruang 'free' tanpa mengalihkan data, supaya offset dalam moov kekal betul
+function writeHead(b,end){
+  const size=end===16?16:24;
+  if(end<16||(end>size&&end<size+8)) return false;
+  b.set([...be(size),...cc('ftypisom'),...be(512),...(size===24?cc('isommp41'):[])],0);
+  if(end>size) b.set([...be(end-size),...cc('free')],size);
+  return true;
+}
+function fixMdat(b,start,end){
+  const n=end-start;
+  if(u32(b,start)===1) new DataView(b.buffer).setBigUint64(start+8,BigInt(n));
+  else if(n<=0xffffffff) b.set(be(n),start);
+}
+function candidates(orig){
+  const moov=findMoov(orig), m=find(orig,'mdat'), list=[];
+  say(moov<0?'Indeks (moov): tidak dijumpai':'Indeks (moov): dijumpai');
+  say(m<0?'Data (mdat): tiada label':'Data (mdat): dijumpai');
+  if(moov<0) return list;
+  if(m>=4){
+    const s=m-4, head=(moov<s)?moov:s, mdEnd=moov>s?moov:orig.length;
+    let b=orig.slice();
+    if(writeHead(b,head)) list.push(['Bina semula ftyp',b]);
+    b=orig.slice(); writeHead(b,head); fixMdat(b,s,mdEnd);
+    list.push(['Bina semula ftyp dan betulkan saiz mdat',b]);
+  }else{
+    const b=orig.slice();
+    writeHead(b,24); b.set([...be(moov-24),...cc('mdat')],24);
+    list.push(['Bina semula ftyp dan label mdat',b]);
+  }
+  return list;
+}
+function playable(url){
+  return new Promise(res=>{
+    const v=document.createElement('video');
+    const done=ok=>{clearTimeout(t);res(ok)};
+    const t=setTimeout(()=>done(false),15000);
+    v.muted=true; v.preload='auto';
+    v.onloadeddata=()=>{ if(!v.videoWidth) return done(false);
+      v.onseeked=()=>done(true); v.currentTime=(v.duration||1)*0.5; };
+    v.onerror=()=>done(false);
+    v.src=url;
+  });
+}
+function give(blob,name,preview){
+  const url=URL.createObjectURL(blob);
+  $('out').insertAdjacentHTML('beforeend',`<p><a class="dl" download="${name}" href="${url}">Muat turun ${name}</a></p>`+(preview?`<video controls src="${url}"></video>`:''));
+}
+// Tanpa moov: kutip bingkai H.264 dari data, guna SPS/PPS video rujukan
+function extract(bad,ref){
+  const a=find(ref,'avcC');
+  if(a<0) throw new Error('Video rujukan bukan H.264. Cuba untrunc.');
+  let p=a+4; const lenSize=(ref[p+4]&3)+1, parts=[], start=new Uint8Array([0,0,0,1]);
+  if(lenSize!==4) throw new Error('Format rujukan ini tidak disokong. Cuba untrunc.');
+  const take=()=>{const n=ref[p]*256+ref[p+1];parts.push(start,ref.slice(p+2,p+2+n));p+=2+n};
+  let count=ref[p+5]&31; p+=6; while(count--) take();
+  count=ref[p++]; while(count--) take();
+  const nal=q=>{
+    if(q+6>bad.length) return 0;
+    const n=u32(bad,q), h=bad[q+4], t=h&31;
+    if(n<2||n>8e6||q+4+n>bad.length||h&128||![1,5,6,9].includes(t)) return 0;
+    if((t===5&&!(h&96))||((t===6||t===9)&&h&96)) return 0;
+    return n;
+  };
+  let frames=0;
+  for(let q=0;q<bad.length-6;){
+    const n=nal(q), t=bad[q+4]&31;
+    if(n&&(nal(q+4+n)||((t===1||t===5)&&n>200&&bad[q+5]&128))){
+      parts.push(start,bad.subarray(q+4,q+4+n));
+      if(t===1||t===5) frames++;
+      q+=4+n;
+    }else q++;
+  }
+  if(!frames) throw new Error('Tiada bingkai H.264 dijumpai. Video mungkin HEVC atau datanya rosak.');
+  say('Bingkai diselamatkan: '+frames);
+  return new Blob(parts);
+}
+$('go').onclick=async()=>{
+  $('log').textContent=''; $('out').textContent='';
+  const f=$('bad').files[0];
+  if(!f) return say('Pilih video rosak dahulu.');
+  $('go').disabled=true;
+  try{
+    const orig=new Uint8Array(await f.arrayBuffer());
+    for(const [name,b] of candidates(orig)){
+      say('Mencuba: '+name);
+      const blob=new Blob([b],{type:'video/mp4'}), url=URL.createObjectURL(blob);
+      const ok=await playable(url); URL.revokeObjectURL(url);
+      if(ok){ say('Berjaya dimainkan. Semak keseluruhan video.'); return give(blob,'dibaiki.mp4',true); }
+      say('Belum boleh dimainkan.');
+    }
+    const r=$('ref').files[0];
+    if(!r) return say('Tambah video rujukan, kemudian tekan Baiki video sekali lagi.');
+    say('Mencuba: selamatkan bingkai dengan video rujukan');
+    give(extract(orig,new Uint8Array(await r.arrayBuffer())),'video.h264');
+    say('Tukar ke MP4 (tanpa audio, ubah 30 ikut fps asal):\nffmpeg -framerate 30 -i video.h264 -c copy dibaiki.mp4');
+  }catch(e){ say('Gagal: '+e.message); }
+  finally{ $('go').disabled=false; }
+};
+</script>
+</body>
+</html>
